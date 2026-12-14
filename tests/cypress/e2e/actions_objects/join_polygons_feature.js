@@ -13,26 +13,30 @@ const EXPECTED_JOIN_ERROR =
 
 context('Join polygons feature', { scrollBehavior: false }, () => {
     /**
-     * Joins multiple polygon shapes together
-     * @param {{id: string, position?: Cypress.PositionType}[]} shapes
+     * Joins multiple polygon shapes together using positions relative to each bounding box (0–1).
+     * @param {{objectId: string, position: {x: number, y: number}}[]} shapes
      * @returns {void}
      */
     function joinShapes(shapes) {
-        cy.get('.cvat-join-control').should('exist').and('be.visible').click();
+        // The sidebar moves the controls that do not fit its height into the extra
+        // controls popover. With an "any" label every draw control is shown, and the
+        // join control ends up there: mounted, but hidden until the popover is opened.
+        cy.get('.cvat-join-control').should('exist').then(($control) => {
+            if (!$control.is(':visible')) {
+                cy.get('.cvat-extra-controls-control').click();
+            }
+        });
+        cy.get('.cvat-join-control').should('be.visible').click();
         cy.get('.cvat-join-control').should('have.class', 'cvat-active-canvas-control');
         for (const shape of shapes) {
-            if (shape.fraction) {
-                // A position keyword is a point on the bounding box, which is not
-                // necessarily on the shape. Click a fraction of the box instead, so a
-                // concave or self-intersecting outline can name a point inside itself.
-                const [fx, fy] = shape.fraction;
-                cy.get(shape.objectId).then(($el) => {
-                    const { width, height } = $el[0].getBoundingClientRect();
-                    cy.wrap($el).click(width * fx, height * fy);
-                });
-            } else {
-                cy.get(shape.objectId).click(shape.position); // non-overlapping shape parts
-            }
+            // A position keyword is a point on the bounding box, which is not
+            // necessarily on the shape, and an edge midpoint is hit or missed by a
+            // fraction of a pixel. Click a fraction of the box instead, so every click
+            // names a point inside its own shape and outside the other one.
+            cy.get(shape.objectId).then(($shape) => {
+                const { width, height } = $shape[0].getBoundingClientRect();
+                cy.wrap($shape).click(width * shape.position.x, height * shape.position.y);
+            });
             // A click that misses the shape lands on empty canvas and clears the whole
             // selection, so `j` then does nothing at all: no join, no error, no
             // notification. The test used to sit waiting on a notification that was
@@ -103,8 +107,8 @@ context('Join polygons feature', { scrollBehavior: false }, () => {
         cy.createPolygon(overlapPolygonPoints);
         joinShapes([
             // non-overlapping shape parts
-            { objectId: '#cvat_canvas_shape_1', position: 'top' },
-            { objectId: '#cvat_canvas_shape_2', position: 'bottom' },
+            { objectId: '#cvat_canvas_shape_1', position: { x: 0.5, y: 0.125 } },
+            { objectId: '#cvat_canvas_shape_2', position: { x: 0.5, y: 0.875 } },
         ]);
         checkMergeSuccess();
     });
@@ -113,8 +117,8 @@ context('Join polygons feature', { scrollBehavior: false }, () => {
         cy.createPolygon(includedPolygonPoints);
         getShapeCoord('polygon', '#cvat_canvas_shape_1').invoke('toSorted').then((coords1) => {
             joinShapes([
-                { objectId: '#cvat_canvas_shape_2', position: 'center' },
-                { objectId: '#cvat_canvas_shape_1', position: 'bottom' },
+                { objectId: '#cvat_canvas_shape_2', position: { x: 0.5, y: 0.5 } },
+                { objectId: '#cvat_canvas_shape_1', position: { x: 0.5, y: 0.875 } },
             ]);
             checkMergeSuccess();
             getShapeCoord('polygon', '#cvat_canvas_shape_3').invoke('toSorted')
@@ -127,8 +131,8 @@ context('Join polygons feature', { scrollBehavior: false }, () => {
         getShapeCoord('polygon', '#cvat_canvas_shape_1').invoke('toSorted').then((coords1) => {
             getShapeCoord('polygon', '#cvat_canvas_shape_2').invoke('toSorted').then((coords2) => {
                 joinShapes([
-                    { objectId: '#cvat_canvas_shape_2' },
-                    { objectId: '#cvat_canvas_shape_1' },
+                    { objectId: '#cvat_canvas_shape_2', position: { x: 0.5, y: 0.5 } },
+                    { objectId: '#cvat_canvas_shape_1', position: { x: 0.5, y: 0.5 } },
                 ]);
                 cy.get('.cvat-notification-warning-canvas')
                     .should('exist').and('be.visible')
@@ -157,11 +161,11 @@ context('Join polygons feature', { scrollBehavior: false }, () => {
         });
         cy.createPolygon(selfIntersectingPolygonPoints);
         joinShapes([
-            { objectId: '#cvat_canvas_shape_1', position: 'top' },
+            { objectId: '#cvat_canvas_shape_1', position: { x: 0.5, y: 0.125 } },
             // The self-intersecting outline is a bowtie: two lobes meeting at the
-            // centre, so the bounding box's right edge midpoint is on the boundary
-            // rather than inside. 85% across, halfway down is inside the right lobe.
-            { objectId: '#cvat_canvas_shape_2', fraction: [0.85, 0.5] },
+            // centre. This point is inside the right lobe, below the first polygon,
+            // so the click cannot land on either boundary.
+            { objectId: '#cvat_canvas_shape_2', position: { x: 0.875, y: 0.8 } },
         ]);
         cy.get('.cvat-notification-notice-canvas-error-occurred')
             .should('exist').and('be.visible');
