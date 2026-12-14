@@ -132,7 +132,13 @@ context('Export project dataset.', { browser: '!firefox' }, () => {
             cy.openProject(projectName);
             cy.deleteTask(task.nameSecond);
             cy.goToProjectsList();
-            checkCounTasksInXML(exportAnnotationsRenameArchive, 1);
+            // Reusing the first archive's name lets verifyDownload pass on the file from the
+            // first export before the browser has replaced it, and the check then reads the
+            // stale archive. A name of its own makes verifyDownload wait for the new file.
+            checkCounTasksInXML({
+                ...exportAnnotationsRenameArchive,
+                archiveCustomName: 'export_project_annotation_after_delete',
+            }, 1);
         });
 
         it('Import dataset.', () => {
