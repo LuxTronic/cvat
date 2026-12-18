@@ -1457,6 +1457,61 @@ def patch_task_data(pk, data, action):
     return annotation.data
 
 
+class AnnotationsPreconditionFailed(Exception):
+    """[Lux] A checked task-annotations write found a job saved since the caller read it."""
+
+    def __init__(self, job_dates: dict[int, str], reason: str):
+        super().__init__(reason)
+        self.job_dates = job_dates
+        self.reason = reason
+
+
+def task_job_dates(pk) -> dict[int, str]:
+    """[Lux] Each job of the task and its ``updated_date``, written as the REST API writes it."""
+    from rest_framework.fields import DateTimeField
+
+    field = DateTimeField()
+    return {
+        job.id: field.to_representation(job.updated_date)
+        for job in models.Job.objects.filter(segment__task_id=pk).order_by("id")
+    }
+
+
+@transaction.atomic
+def patch_task_data_checked(pk, data, action, expected_job_dates: dict[int, str]):
+    """[Lux] ``patch_task_data``, only if no job of the task was saved since the caller read it.
+
+    The task's job rows are locked first, in this transaction: a save already writing commits before the check
+    (and moves a date, so this write is refused), and a save that starts later waits for this one to commit. The
+    caller names the ``updated_date`` it read for each job, as ``/api/jobs`` gives it, and must name every
+    annotation job. Returns the patched data and every job's ``updated_date`` after the write, read in the same
+    transaction, which the caller's next checked write expects (LuxTronic ml-infrastructure#1738).
+    """
+    from django.utils.dateparse import parse_datetime
+
+    jobs = list(models.Job.objects.select_for_update().filter(segment__task_id=pk).order_by("id"))
+    current = {job.id: job.updated_date for job in jobs}
+    missing = [
+        job.id
+        for job in jobs
+        if job.type == models.JobType.ANNOTATION and job.id not in expected_job_dates
+    ]
+    moved = []
+    for job_id, expected in expected_job_dates.items():
+        parsed = parse_datetime(str(expected)) if isinstance(expected, str) else None
+        if job_id not in current or parsed is None or parsed != current[job_id]:
+            moved.append(job_id)
+    if missing or moved:
+        reason = (
+            f"jobs {missing} were not named"
+            if missing
+            else f"jobs {moved} were saved since the caller read them"
+        )
+        raise AnnotationsPreconditionFailed(task_job_dates(pk), reason)
+    data = patch_task_data(pk, data, action)
+    return data, task_job_dates(pk)
+
+
 @silk_profile(name="DELETE task data")
 @transaction.atomic
 def delete_task_data(pk):

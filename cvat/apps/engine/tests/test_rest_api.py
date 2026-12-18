@@ -8866,3 +8866,120 @@ class TestCloudStorageAzureStatus(SimpleTestCase):
 
         self.storage._head = fake_head
         self.assertEqual(self.storage.get_status(), Status.NOT_FOUND)
+
+
+class TaskAnnotationCheckedPatchAPITestCase(ApiTestBase):
+    """[Lux] A task-annotations PATCH that names the job dates it read (ml-infrastructure#1738)."""
+
+    _create_task = JobAnnotationAPITestCase._create_task
+
+    @classmethod
+    def setUpTestData(cls):
+        create_db_users(cls)
+
+    def _job_dates(self, task_id):
+        with ForceLogin(self.admin, self.client):
+            jobs = get_paginated_collection(
+                lambda page: self.client.get(
+                    "/api/jobs", query_params={"task_id": task_id, "page": page}
+                )
+            )
+        return {str(job["id"]): job["updated_date"] for job in jobs}
+
+    def _patch(self, task_id, action, shapes, expected=None, raw_header=None):
+        headers = {}
+        if expected is not None:
+            headers["HTTP_X_LUX_EXPECTED_JOB_DATES"] = json.dumps(expected)
+        if raw_header is not None:
+            headers["HTTP_X_LUX_EXPECTED_JOB_DATES"] = raw_header
+        with ForceLogin(self.admin, self.client):
+            return self.client.patch(
+                f"/api/tasks/{task_id}/annotations",
+                query_params={"action": action},
+                data={"version": 0, "tags": [], "shapes": shapes, "tracks": []},
+                format="json",
+                **headers,
+            )
+
+    def _shapes(self, task_id):
+        with ForceLogin(self.admin, self.client):
+            return self.client.get(f"/api/tasks/{task_id}/annotations").data["shapes"]
+
+    def _box(self, task, frame=0, points=(1.0, 2.0, 50.0, 60.0)):
+        return {
+            "frame": frame,
+            "label_id": task["labels"][1]["id"],
+            "group": 0,
+            "source": "semi-auto",
+            "attributes": [],
+            "points": list(points),
+            "type": "rectangle",
+            "occluded": False,
+        }
+
+    def test_a_write_with_current_dates_lands_and_answers_the_new_dates(self):
+        task, _ = self._create_task(self.admin, self.assignee)
+        before = self._job_dates(task["id"])
+
+        response = self._patch(task["id"], "create", [self._box(task)], expected=before)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["X-Lux-Precondition"], "checked")
+        after = json.loads(response["X-Lux-Job-Dates"])
+        self.assertEqual(after, self._job_dates(task["id"]))
+        self.assertNotEqual(after, before)
+        self.assertEqual(len(self._shapes(task["id"])), 1)
+
+        # The next checked write expects exactly what the last one answered.
+        response = self._patch(task["id"], "create", [self._box(task, frame=1)], expected=after)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(self._shapes(task["id"])), 2)
+
+    def test_a_write_after_someone_else_saved_is_refused_and_writes_nothing(self):
+        task, _ = self._create_task(self.admin, self.assignee)
+        read = self._job_dates(task["id"])
+        # Someone saves in between: an unchecked write moves the job's date.
+        self.assertEqual(
+            self._patch(task["id"], "create", [self._box(task)]).status_code, status.HTTP_200_OK
+        )
+
+        response = self._patch(task["id"], "create", [self._box(task, frame=1)], expected=read)
+
+        self.assertEqual(response.status_code, status.HTTP_412_PRECONDITION_FAILED)
+        self.assertEqual(response["X-Lux-Precondition"], "failed")
+        self.assertEqual(response.data["code"], "precondition_failed")
+        self.assertEqual(
+            {str(job_id): date for job_id, date in response.data["job_dates"].items()},
+            self._job_dates(task["id"]),
+        )
+        self.assertEqual(len(self._shapes(task["id"])), 1)
+
+    def test_a_write_that_does_not_name_every_annotation_job_is_refused(self):
+        task, _ = self._create_task(self.admin, self.assignee)
+        response = self._patch(task["id"], "create", [self._box(task)], expected={})
+
+        self.assertEqual(response.status_code, status.HTTP_412_PRECONDITION_FAILED)
+        self.assertEqual(self._shapes(task["id"]), [])
+
+    def test_a_write_that_names_an_unknown_job_is_refused(self):
+        task, _ = self._create_task(self.admin, self.assignee)
+        expected = {**self._job_dates(task["id"]), "0": "1970-01-01T00:00:00Z"}
+
+        response = self._patch(task["id"], "create", [], expected=expected)
+
+        self.assertEqual(response.status_code, status.HTTP_412_PRECONDITION_FAILED)
+
+    def test_a_malformed_header_is_a_bad_request(self):
+        task, _ = self._create_task(self.admin, self.assignee)
+        for header in ("not json", "[1, 2]", '{"x": "2026-01-01T00:00:00Z"}'):
+            response = self._patch(task["id"], "create", [self._box(task)], raw_header=header)
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, header)
+        self.assertEqual(self._shapes(task["id"]), [])
+
+    def test_a_write_without_the_header_is_unchanged(self):
+        task, _ = self._create_task(self.admin, self.assignee)
+        response = self._patch(task["id"], "create", [self._box(task)])
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn("X-Lux-Precondition", response)
+        self.assertEqual(len(self._shapes(task["id"])), 1)
