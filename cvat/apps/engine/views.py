@@ -2868,8 +2868,6 @@ class JobViewSet(
     )
     @action(detail=True, methods=["POST"], url_path="sam-segment")
     def sam_segment(self, request: ExtendedRequest, pk: int):
-        import json
-
         from cvat.apps.engine.background import run_sam_segmentation_frame
 
         db_job = self.get_object()
