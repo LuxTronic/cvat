@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: MIT
 
 import itertools
+import json
 import os
 import os.path as osp
 import re
@@ -1011,6 +1012,26 @@ class _JobDataGetter(_DataGetter):
         )
 
 
+# [Lux] Checked task-annotation writes (ml-infrastructure#1738).
+LUX_EXPECTED_JOB_DATES_HEADER = "X-Lux-Expected-Job-Dates"
+LUX_PRECONDITION_HEADER = "X-Lux-Precondition"
+LUX_JOB_DATES_HEADER = "X-Lux-Job-Dates"
+_LUX_MAX_EXPECTED_JOBS = 1000
+
+
+def _lux_expected_job_dates(header: str) -> dict[int, str]:
+    """The job dates a checked write expects: a JSON object of job id to ``updated_date``."""
+    try:
+        raw = json.loads(header)
+        if not isinstance(raw, dict) or len(raw) > _LUX_MAX_EXPECTED_JOBS:
+            raise ValueError("not an object")
+        return {int(job_id): str(date) for job_id, date in raw.items()}
+    except (TypeError, ValueError) as e:
+        raise serializers.ValidationError(
+            f"{LUX_EXPECTED_JOB_DATES_HEADER} is a JSON object of job id to updated_date"
+        ) from e
+
+
 @extend_schema(tags=["tasks"])
 @extend_schema_view(
     list=extend_schema(
@@ -1844,6 +1865,34 @@ class TaskViewSet(
                 data=request.data, context={"annotation_action": action}
             )
             if serializer.is_valid(raise_exception=True):
+                # [Lux] A checked write (ml-infrastructure#1738): applied only if no job of the task was saved
+                # since the caller read the dates it names; 412 otherwise, and nothing is written.
+                expected_header = request.headers.get(LUX_EXPECTED_JOB_DATES_HEADER)
+                if expected_header is not None:
+                    expected = _lux_expected_job_dates(expected_header)
+                    try:
+                        data, job_dates = dm.task.patch_task_data_checked(
+                            pk, serializer.validated_data, action, expected
+                        )
+                    except dm.task.AnnotationsPreconditionFailed as e:
+                        return Response(
+                            data={
+                                "code": "precondition_failed",
+                                "detail": e.reason,
+                                "job_dates": e.job_dates,
+                            },
+                            status=status.HTTP_412_PRECONDITION_FAILED,
+                            headers={LUX_PRECONDITION_HEADER: "failed"},
+                        )
+                    except (AttributeError, IntegrityError) as e:
+                        return Response(data=str(e), status=status.HTTP_400_BAD_REQUEST)
+                    return Response(
+                        data,
+                        headers={
+                            LUX_PRECONDITION_HEADER: "checked",
+                            LUX_JOB_DATES_HEADER: json.dumps(job_dates, sort_keys=True),
+                        },
+                    )
                 try:
                     data = dm.task.patch_task_data(pk, serializer.validated_data, action)
                 except (AttributeError, IntegrityError) as e:
@@ -2819,8 +2868,6 @@ class JobViewSet(
     )
     @action(detail=True, methods=["POST"], url_path="sam-segment")
     def sam_segment(self, request: ExtendedRequest, pk: int):
-        import json
-
         from cvat.apps.engine.background import run_sam_segmentation_frame
 
         db_job = self.get_object()
