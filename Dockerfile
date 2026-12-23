@@ -128,8 +128,9 @@ ENV DJANGO_SETTINGS_MODULE="cvat.settings.${CVAT_CONFIGURATION}"
 # such as libpcre2-8-0 10.42-4ubuntu2.2; the checks below fail the build if a
 # stale mirror or cache still serves an older one.
 # 7zip is not installed: Ubuntu 24.04's 7zip 23.01 fixes CVE-2023-52168 and
-# CVE-2023-52169 only in Ubuntu Pro. patool still extracts zip and tar archives
-# with Python's own modules and rar archives with unrar; .7z uploads are refused.
+# CVE-2023-52169 only in Ubuntu Pro. unrar is not installed: Ubuntu 24.04's unrar
+# 7.0.7 fixes CVE-2026-14191 only in Ubuntu Pro. patool still extracts zip and tar
+# archives; .7z and .rar uploads are refused.
 RUN apt-get -o Acquire::Retries=5 update && \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -yq upgrade && \
     DEBIAN_FRONTEND=noninteractive apt-get --no-install-recommends install -yq \
@@ -150,14 +151,13 @@ RUN apt-get -o Acquire::Retries=5 update && \
         python3-venv \
         supervisor \
         tzdata \
-        unrar \
         wait-for-it \
         zlib1g \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpoppler134)" ge "24.02.0-1ubuntu9.11" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge "1:1.3.dfsg-3.1ubuntu2.3" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge "10.42-4ubuntu2.2" \
-    && if dpkg-query -W -f='${db:Status-Abbrev}\n' 7zip p7zip-full 2>/dev/null | grep -q '^ii'; then \
-        echo "7zip must not be installed" >&2; exit 1; \
+    && if dpkg-query -W -f='${db:Status-Abbrev}\n' 7zip p7zip-full unrar 2>/dev/null | grep -q '^ii'; then \
+        echo "7zip and unrar must not be installed" >&2; exit 1; \
     fi \
     && ln -fs /usr/share/zoneinfo/${TZ} /etc/localtime && \
     dpkg-reconfigure -f noninteractive tzdata && \

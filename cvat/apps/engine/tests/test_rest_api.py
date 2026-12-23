@@ -86,7 +86,6 @@ from cvat.apps.engine.tests.utils import (
     generate_video_file,
     get_paginated_collection,
 )
-from cvat.apps.engine.utils import extract_with_patool
 from cvat.apps.iam.models import User
 from cvat.apps.redis_handler.serializers import RequestStatus
 from utils.dataset_manifest import ImageManifestManager, VideoManifestManager
@@ -4043,12 +4042,6 @@ class TaskDataAPITestCase(ApiTestBase):
         source_path = ASSETS_DIR / filename
         path = os.path.join(settings.SHARE_ROOT, filename)
         shutil.copyfile(source_path, path)
-        image_sizes = []
-        images = cls._extract_rar_archive(source_path)
-        for [f, image] in images:
-            width, height = image.size
-            image_sizes.append((width, height))
-        cls._share_image_sizes[filename] = image_sizes
         cls._share_files.append(filename)
 
         filename = "test_velodyne_points.zip"
@@ -4216,17 +4209,6 @@ class TaskDataAPITestCase(ApiTestBase):
                 if f.rsplit(".", maxsplit=1)[-1] == "pcd"
             ]
         return [(f, Image.open(BytesIO(chunk.read(f)))) for f in sorted(chunk.namelist())]
-
-    @staticmethod
-    def _extract_rar_archive(archive):
-        with tempfile.TemporaryDirectory(dir=settings.TMP_FILES_ROOT) as archive_dir:
-            extract_with_patool(archive, archive_dir)
-
-            images = [
-                (image, Image.open(os.path.join(archive_dir, image)))
-                for image in os.listdir(archive_dir)
-            ]
-            return images
 
     @classmethod
     def _extract_zip_chunk(cls, chunk_buffer, dimension=DimensionType.DIM_2D):
@@ -4402,10 +4384,6 @@ class TaskDataAPITestCase(ApiTestBase):
                     if zipfile.is_zipfile(f):
                         for frame_name, frame in self._extract_zip_archive(f, dimension=dimension):
                             source_images[frame_name] = frame
-                    elif isinstance(f, str) and f.endswith(".rar"):
-                        archive_frames = self._extract_rar_archive(f)
-                        for fn, frame in archive_frames:
-                            source_images[fn] = frame
                     elif isinstance(f, str) and f.endswith(".pdf"):
                         with open(f, "rb") as pdf_file:
                             for i, frame in enumerate(
@@ -5728,7 +5706,7 @@ class TaskDataAPITestCase(ApiTestBase):
                     send_data_callback=_send_data_and_fail,
                 )
 
-    def _test_api_v2_tasks_id_data_create_can_use_server_rar(self, user):
+    def _test_api_v2_tasks_id_data_create_refuses_server_rar(self, user):
         task_spec = {
             "name": "task rar in the shared folder #32",
             "overlap": 0,
@@ -5745,17 +5723,19 @@ class TaskDataAPITestCase(ApiTestBase):
             "copy_data": False,
             "use_cache": True,
         }
-        image_sizes = self._share_image_sizes[task_data["server_files[0]"]]
 
+        # The server image has no program that can extract rar archives.
         self._test_api_v2_tasks_id_data_spec(
             user,
             task_spec,
             task_data,
             self.ChunkType.IMAGESET,
             self.ChunkType.IMAGESET,
-            image_sizes,
+            [],
             StorageMethodChoice.CACHE,
             StorageChoice.LOCAL,
+            expected_task_creation_status_state="Failed",
+            expected_task_creation_status_reason="unable to extract archive",
         )
 
     def _test_api_v2_tasks_id_data_create(self, user):
