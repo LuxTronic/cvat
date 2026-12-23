@@ -143,6 +143,7 @@ Extra options:
    sudo apt-get update
    sudo apt-get install -y poppler-utils
    ```
+   Remove `unrar` if it is installed: one test expects `.rar` archives to be refused.
 1. Install necessary Python dependencies:
    ```bash
    pip install -r cvat/requirements/testing.txt
