@@ -81,20 +81,22 @@ RUN --mount=type=cache,target=/root/.cache/pip/http-v2 \
     -r /tmp/cvat/requirements/${CVAT_CONFIGURATION}.txt \
     -w /tmp/wheelhouse
 
-# Go 1.27.3 fixes the stdlib findings (CVE-2026-111943). Stripe's 68e7b8218e
-# (2026-10-22) still requires golang.org/x/net v0.59.0, so the build raises it to
-# v0.62.0 (CVE-2026-78663 and four other advisories fixed in v0.60.0;
-# CVE-2026-78661 and CVE-2026-97045 in v0.62.0), re-vendors (smokescreen builds
-# from vendor/), and fails if the binary records any other x/net version.
+# Go 1.27.5 fixes the stdlib findings (CVE-2026-97044, CVE-2026-97047,
+# CVE-2026-97048, CVE-2026-97050). Stripe's 68e7b8218e (2026-10-22) still
+# requires golang.org/x/net v0.59.0, so the build raises it to v0.65.0
+# (CVE-2026-97044 and CVE-2026-97047 are fixed in v0.64.0; earlier advisories
+# in v0.60.0 and v0.62.0), re-vendors (smokescreen builds from vendor/), and
+# fails if the binary records any other Go or x/net version.
 # supervisord starts the binary on 127.0.0.1:4750 with --allow-self-connections.
 # Transfer deadlines are set in supervisord/reusable/smokescreen.yaml.
-FROM golang:1.27.3 AS build-smokescreen
+FROM golang:1.27.5 AS build-smokescreen
 
 RUN git clone --filter=blob:none --no-checkout https://github.com/stripe/smokescreen.git
 RUN cd smokescreen && git checkout 68e7b8218e226bc47d09ce705fdb8fed82145ceb \
-    && go get golang.org/x/net@v0.62.0 && go mod tidy && go mod vendor \
+    && go get golang.org/x/net@v0.65.0 && go mod tidy && go mod vendor \
     && go build -o /tmp/smokescreen \
-    && go version -m /tmp/smokescreen | grep -E '^\s+dep\s+golang.org/x/net\s+v0.62.0(\s|$)'
+    && go version /tmp/smokescreen | grep -F ' go1.27.5' \
+    && go version -m /tmp/smokescreen | grep -E '^\s+dep\s+golang.org/x/net\s+v0.65.0(\s|$)'
 
 FROM ${BASE_IMAGE}
 
