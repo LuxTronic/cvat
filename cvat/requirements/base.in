@@ -57,6 +57,8 @@ certifi>=2026.10.19
 oauthlib>=4.0.1
 pyasn1>=0.6.5
 idna>=3.15
+# Floor for sqlparse CVE-2026-112307.
+sqlparse>=0.6.1
 rq-scheduler==0.13.1
 rq==1.16.0
 Shapely~=2.1
